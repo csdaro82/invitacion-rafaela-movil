@@ -1,0 +1,47 @@
+XV AÑOS RAFAELA - PAQUETE DE INTEGRACIÓN Y PRUEBA
+=================================================
+
+CONTENIDO
+- web/index.html: invitación visual para prueba local.
+- web/assets/: fotografías y recursos locales.
+- servidor-prueba.py / iniciar-prueba-windows.bat: servidor para PC y celular.
+- apps-script/Código.gs: backend con confirmaciones y guardado de dedicatorias.
+- apps-script/Index.html: copia del HTML para referencia de integración.
+
+PRUEBA LOCAL EN WINDOWS
+1. Descomprime el ZIP.
+2. Abre la carpeta y ejecuta iniciar-prueba-windows.bat.
+   Alternativa desde CMD en esta carpeta:
+       py -m http.server 8000 --bind 0.0.0.0
+   Si usas ese comando, abre:
+       http://localhost:8000/web/?codigo=RAF-001
+3. Para el celular, con ambos dispositivos en la misma Wi-Fi, usa la IP que muestra
+   el servidor y la misma ruta /?codigo=RAF-001 (o /web/?codigo=RAF-001
+   si iniciaste el servidor desde la carpeta superior).
+4. Detén con Ctrl+C.
+
+QUÉ GUARDA LA PRUEBA LOCAL
+- Confirmaciones: se simulan en sessionStorage del navegador.
+- Dedicatorias: se guardan únicamente en localStorage de ese navegador.
+- No se modifica Google Sheets.
+
+BACKEND APPS SCRIPT
+- Código.gs mantiene las funciones obtenerInvitado y guardarConfirmacion.
+- Se añade guardarDedicatoria(codigo, nombre, mensaje).
+- La pestaña "Dedicatorias" se crea automáticamente al primer mensaje válido.
+- Columnas: Fecha | Código | Nombre | Dedicatoria.
+- El código de invitación debe existir en la pestaña "Invitados".
+- No ejecutar generarCodigosPrivados() ni actualizarEnlaces() como parte de esta prueba.
+
+IMPORTANTE ANTES DE PUBLICAR
+Este paquete está preparado para probar el diseño local. El HTML usa rutas relativas
+web/assets/...; Apps Script no sirve automáticamente una carpeta assets de Drive
+mediante esas rutas. Por eso NO copies todavía Index.html a Apps Script ni despliegues
+la Web App. Antes de publicar, debemos implementar y probar el mecanismo de entrega
+de recursos privados (imágenes, SVG y audio) desde Drive, y verificar los permisos
+de ejecución del Web App. No se habilita JSONP ni se permite iframe de origen arbitrario.
+
+NOTAS
+- El QR incluido es provisional y no sirve para pagos.
+- La fecha del evento está configurada para el 30 de enero de 2027.
+- La fecha límite de confirmación está configurada para el 15 de enero de 2027.
