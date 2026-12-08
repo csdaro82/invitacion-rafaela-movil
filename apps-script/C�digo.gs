@@ -1,436 +1,231 @@
-/**
- * ============================================================
- *  CONFIRMACIONES XV RAFAELA — Código del servidor (Apps Script)
- * ============================================================
- *  Hoja:  "Invitados"
- *  Columnas:
- *    A Código | B Familia o invitado | C Pases asignados | D Pases confirmados
- *    E Estado | F Fecha de confirmación | G Enlace personalizado | H Observaciones
- *
- *  Funciones públicas que llama Index.html con google.script.run:
- *    - obtenerInvitado(codigo)
- *    - guardarConfirmacion(codigo, cantidad)
- *    - guardarDedicatoria(codigo, nombre, mensaje)
- *
- *  Funciones de prueba / administración (ejecutar desde el editor):
- *    - probarConexion()
- *    - probarInvitado()
- *    - generarCodigosPrivados()   ← ejecutar ANTES de enviar las invitaciones
- *    - actualizarEnlaces()        ← rellena la columna G con la URL publicada
- * ============================================================
- */
-
-/* ---------- CONFIGURACIÓN ---------- */
-
-// Si el proyecto está vinculado a la hoja (Extensiones > Apps Script), déjalo vacío.
-// Si es un proyecto independiente, pega aquí el ID de tu Google Sheets
-// (la parte larga de la URL entre /d/ y /edit). Conserva el que ya usabas.
-var ID_HOJA_CALCULO = '';
-
-var NOMBRE_HOJA = 'Invitados';
-var ZONA_HORARIA = 'America/Guayaquil';
-
-// Se puede modificar la confirmación hasta el 15/01/2027 inclusive (hora de Ecuador).
-// A partir del 16/01/2027 00:00 (UTC-5) queda bloqueado.
-var FECHA_CIERRE = new Date('2027-01-16T00:00:00-05:00');
-var FECHA_LIMITE_TEXTO = '15 de enero de 2027';
-
-var TITULO_PAGINA = 'Mis XV Años · Rafaela Nohemy';
-// URL pública de GitHub Pages, después de publicarla. No se modifica la hoja hasta
-// ejecutar expresamente actualizarEnlaces() desde el editor.
-var URL_GITHUB_PAGES = '';
-
-// Música: sube recursos/musica.mp3 a tu Google Drive y pega aquí su ID
-// (la parte entre /d/ y /view del enlace). Vacío = música original generada en el navegador.
-var ID_MUSICA_DRIVE = '';
-
-// Índices de columna (base 1)
-var COL = {
-  CODIGO: 1, FAMILIA: 2, ASIGNADOS: 3, CONFIRMADOS: 4,
-  ESTADO: 5, FECHA: 6, ENLACE: 7, OBSERVACIONES: 8
-};
-
-/* ---------- WEB APP ---------- */
-
+/** XV Rafaela Noemy — backend para Index.html (Apps Script). */
+const CONFIG = Object.freeze({
+  ID: '1J_j6vjpxwB_ZJHeSmCejt_Nr8PtanrXDMbUD2hVRFBs',
+  CIERRE: '2027-01-16T00:00:00-05:00',
+  LIMITE: '15 de enero de 2027', ZONA: 'America/Guayaquil', MAX_PASES: 100, MAX_DED: 30
+});
+const CABECERAS = Object.freeze({
+  Invitados: ['CODIGO','INVITADO','PASES_ASIGNADOS','PASES_CONFIRMADOS','ESTADO','FECHA_CONFIRMACION','TELEFONO','OBSERVACIONES','TIPO','TRATAMIENTO','ENLACE_INVITACION','ESTADO_ENVIO','FECHA_ENVIO','VALIDACION'],
+  Dedicatorias: ['ID','CODIGO_INVITADO','NOMBRE','DEDICATORIA','FECHA'],
+  'Configuración': ['PARAMETRO','VALOR']
+});
 function doGet(e) {
-  if (e && e.parameter && e.parameter.accion === 'obtener') {
-    var callback = String(e.parameter.callback || '');
-    // El callback se valida estrictamente para evitar inyección de JavaScript.
-    if (!/^[$A-Za-z_][$\w]{0,90}$/.test(callback)) {
-      return ContentService.createTextOutput('Callback no válido.').setMimeType(ContentService.MimeType.TEXT);
-    }
-    var respuesta = obtenerInvitado(e.parameter.codigo || '');
-    return ContentService.createTextOutput(callback + '(' + JSON.stringify(respuesta) + ');')
-      .setMimeType(ContentService.MimeType.JAVASCRIPT);
-  }
-  // El código del invitado se lee en el navegador con google.script.url.getLocation,
-  // así Index.html funciona igual publicado o abierto localmente como demo.
-  return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle(TITULO_PAGINA)
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
-}
-
-/** Endpoint de confirmación para GitHub Pages. Mantiene toda la validación
- * de guardarConfirmacion y nunca devuelve filas ni datos sensibles. */
-function doPost(e) {
-  var respuesta;
   try {
-    var cuerpo = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    if (cuerpo.accion !== 'guardar') throw new Error('Acción no permitida');
-    respuesta = guardarConfirmacion(cuerpo.codigo, cuerpo.cantidad);
+    const codigo = normalizarCodigo_(e && e.parameter && e.parameter.codigo);
+    if (!codigo || !buscarFila_(hoja_('Invitados'), codigo)) {
+      return HtmlService.createHtmlOutput('<h2>Invitación no disponible</h2><p>Utiliza el enlace personalizado que recibiste.</p>');
+    }
+    return HtmlService.createHtmlOutputFromFile('Index')
+      .setTitle('XV Años de Rafaela Noemy')
+      .addMetaTag('viewport','width=device-width, initial-scale=1, viewport-fit=cover')
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
   } catch (err) {
-    console.error('doPost: ' + err);
-    respuesta = error_('Solicitud no válida.');
+    console.error('Error al abrir invitación');
+    return HtmlService.createHtmlOutput('<h2>Invitación no disponible</h2><p>Inténtalo nuevamente más tarde.</p>');
   }
-  return ContentService.createTextOutput(JSON.stringify(respuesta))
-    .setMimeType(ContentService.MimeType.JSON);
 }
-
-/* ---------- API PÚBLICA ---------- */
-
-/**
- * Devuelve SOLO los datos de la familia dueña del código.
- * Nunca devuelve otras filas ni datos de la hoja.
- */
+function normalizarCodigo_(codigo) {
+  if (typeof codigo !== 'string') return '';
+  const c = codigo.trim().toUpperCase();
+  return /^RAF-[A-F0-9]{48}$/.test(c) ? c : '';
+}
+function hoja_(nombre) {
+  const h = SpreadsheetApp.openById(CONFIG.ID).getSheetByName(nombre);
+  if (!h) throw new Error('Hoja inexistente');
+  const esperado = CABECERAS[nombre];
+  const actual = h.getRange(1,1,1,esperado.length).getDisplayValues()[0];
+  if (!esperado.every((v,i) => actual[i].trim().toUpperCase() === v)) throw new Error('Estructura incompatible');
+  return h;
+}
+function buscarFila_(h,codigo) {
+  if (!codigo || h.getLastRow() < 2) return null;
+  const filas = h.getRange(2,1,h.getLastRow()-1,10).getValues();
+  let resultado = null;
+  filas.forEach((d,i) => {
+    if (normalizarCodigo_(d[0]) === codigo) {
+      if (resultado) throw new Error('Código duplicado');
+      resultado = { fila:i+2, datos:d };
+    }
+  });
+  return resultado;
+}
+function configuracion_() {
+  const h=hoja_('Configuración'), c=Object.create(null);
+  if(h.getLastRow()>1) h.getRange(2,1,h.getLastRow()-1,2).getValues().forEach(([k,v])=>{k=String(k).trim().toUpperCase();if(k){if(k in c)throw new Error('Parámetro duplicado');c[k]=v;}});
+  return c;
+}
+function plazo_(c,fecha,habilitado) {
+  const v=c[fecha]; let iso='';
+  if(v instanceof Date && !isNaN(v.getTime())) iso=Utilities.formatDate(v,CONFIG.ZONA,'yyyy-MM-dd');
+  else {const m=String(v||'').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);if(m)iso=m[3]+'-'+m[2]+'-'+m[1];}
+  const t=new Date(iso+'T00:00:00-05:00');
+  const valido=!!iso&&!isNaN(t.getTime())&&Utilities.formatDate(t,CONFIG.ZONA,'yyyy-MM-dd')===iso;
+  const meses=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+  return {abierto:valido&&String(c[habilitado]).trim().toUpperCase()==='SI'&&Date.now()<t.getTime()+86400000,fecha:valido?Number(iso.slice(8))+' de '+meses[Number(iso.slice(5,7))-1]+' de '+iso.slice(0,4):''};
+}
+function controles_(){const c=configuracion_();return {confirmaciones:plazo_(c,'FECHA_LIMITE','CONFIRMACIONES_HABILITADAS'),dedicatorias:plazo_(c,'FECHA_LIMITE_DEDICATORIAS','DEDICATORIAS_HABILITADAS')};}
+function abierto_(){return controles_().confirmaciones.abierto;}
+function error_(mensaje) { return {ok:false, correcto:false, mensaje:mensaje}; }
+function invitado_(d) {
+  const familia = String(d[1] || '').trim();
+  const asignados = Number(d[2]);
+  const confirmados = d[3] === '' ? 0 : Number(d[3]);
+  const estado = String(d[4] || 'Pendiente').trim();
+  const fecha = d[5];
+  if (!familia || !Number.isSafeInteger(asignados) || asignados < 1 || asignados > CONFIG.MAX_PASES || !Number.isSafeInteger(confirmados) || confirmados < 0 || confirmados > asignados) throw new Error('Registro inconsistente');
+  const respondido = /^(confirmado|no asistirá)$/i.test(estado);
+  if (!/^(pendiente|confirmado|no asistirá)$/i.test(estado) || (/^confirmado$/i.test(estado) && confirmados === 0) || (!/^confirmado$/i.test(estado) && confirmados !== 0)) throw new Error('Estado inconsistente');
+  return {familia, nombre:familia, asignados, pases:asignados, confirmados, estado, respondido,
+    tipo:String(d[8] || ''), tratamiento:String(d[9] || ''),
+    fechaConfirmacion:fecha instanceof Date ? Utilities.formatDate(fecha,CONFIG.ZONA,"dd/MM/yyyy 'a las' HH:mm") : '',
+    ultimaActualizacion:fecha instanceof Date ? fecha.getTime() : 0};
+}
+function dedicatoriaRegistrada_(token) {
+  const h=hoja_('Dedicatorias'), n=h.getLastRow()-1;
+  return n>0 && h.getRange(2,2,n,1).getValues().some(r=>normalizarCodigo_(r[0])===token);
+}
+function respuesta_(d,mensaje) {
+  const inv = invitado_(d), controles=controles_();
+  return {ok:true, correcto:true, invitado:inv, puedeModificar:controles.confirmaciones.abierto, editable:controles.confirmaciones.abierto, fechaLimite:controles.confirmaciones.fecha, dedicatorias:Object.assign({},controles.dedicatorias,{registrada:dedicatoriaRegistrada_(normalizarCodigo_(d[0]))}), mensaje:mensaje || '', estado:inv.estado, confirmados:inv.confirmados};
+}
 function obtenerInvitado(codigo) {
   try {
-    var cod = normalizarCodigo_(codigo);
-    if (!cod) return error_('Código de invitación no válido. Usa el enlace personalizado que recibiste.');
-
-    var hoja = obtenerHoja_();
-    var fila = buscarFila_(hoja, cod);
-    if (fila.error) return error_(fila.error);
-
-    var datos = hoja.getRange(fila.numero, 1, 1, 8).getValues()[0];
-    return {
-      ok: true,
-      invitado: armarInvitado_(datos),
-      puedeModificar: estaAbierto_(),
-      fechaLimite: FECHA_LIMITE_TEXTO
-    };
-  } catch (err) {
-    console.error('obtenerInvitado: ' + err);
-    return error_('No pudimos consultar tu invitación en este momento. Inténtalo nuevamente en unos minutos.');
-  }
+    const r = buscarFila_(hoja_('Invitados'),normalizarCodigo_(codigo));
+    return r ? respuesta_(r.datos) : error_('Invitación no válida.');
+  } catch (err) { console.error('Error de consulta'); return error_('No se pudo consultar la invitación.'); }
 }
-
-/**
- * Guarda la cantidad de personas que asistirán (0 = no asistirá).
- * Valida todo en el servidor y usa un bloqueo para evitar escrituras simultáneas.
- */
-function guardarConfirmacion(codigo, cantidad) {
-  var cod = normalizarCodigo_(codigo);
-  if (!cod) return error_('Código de invitación no válido.');
-
-  if (!estaAbierto_()) {
-    return error_('El plazo para confirmar terminó el ' + FECHA_LIMITE_TEXTO + '. Si necesitas ayuda, comunícate directamente con la familia.');
-  }
-
-  var n = Number(cantidad);
-  if (!isFinite(n) || Math.floor(n) !== n || n < 0) {
-    return error_('La cantidad de personas no es válida.');
-  }
-
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(15000)) {
-    return error_('Hay muchas confirmaciones al mismo tiempo. Espera unos segundos e inténtalo otra vez.');
-  }
-
+function guardarConfirmacion(codigo,cantidad) {
+  const token = normalizarCodigo_(codigo);
+  if (!token) return error_('Invitación no válida.');
+  if (!Number.isSafeInteger(cantidad) || cantidad < 0) return error_('Cantidad no válida.');
+  const lock = LockService.getScriptLock();
   try {
-    var hoja = obtenerHoja_();
-    var fila = buscarFila_(hoja, cod); // se vuelve a leer dentro del bloqueo
-    if (fila.error) return error_(fila.error);
-
-    var rango = hoja.getRange(fila.numero, 1, 1, 8);
-    var datos = rango.getValues()[0];
-    var asignados = aEntero_(datos[COL.ASIGNADOS - 1]);
-
-    if (asignados <= 0) return error_('Esta invitación no tiene pases asignados. Comunícate con la familia.');
-    if (n > asignados) return error_('Solo puedes confirmar hasta ' + asignados + (asignados === 1 ? ' pase.' : ' pases.'));
-
-    var estado = n === 0 ? 'No asistirá' : 'Confirmado';
-    var ahora = new Date();
-
-    // Se actualiza la MISMA fila (nunca se agregan filas → sin duplicados)
-    hoja.getRange(fila.numero, COL.CONFIRMADOS, 1, 3).setValues([[n, estado, ahora]]);
-    hoja.getRange(fila.numero, COL.FECHA).setNumberFormat('dd/MM/yyyy HH:mm');
+    if (!lock.tryLock(10000)) return error_('Inténtalo nuevamente.');
+    if (!abierto_()) return error_('El plazo de confirmación terminó.');
+    const h = hoja_('Invitados');
+    const r = buscarFila_(h,token);
+    if (!r) return error_('Invitación no válida.');
+    const inv = invitado_(r.datos);
+    if (cantidad > inv.asignados) return error_('Solo puedes confirmar hasta '+inv.asignados+' pases.');
+    const estado = cantidad === 0 ? 'No asistirá' : 'Confirmado';
+    const fecha = new Date();
+    h.getRange(r.fila,4,1,3).setValues([[cantidad,estado,fecha]]);
     SpreadsheetApp.flush();
-
-    datos[COL.CONFIRMADOS - 1] = n;
-    datos[COL.ESTADO - 1] = estado;
-    datos[COL.FECHA - 1] = ahora;
-
-    return {
-      ok: true,
-      mensaje: n === 0
-        ? 'Gracias por avisarnos. Te extrañaremos en esta noche mágica.'
-        : '¡Gracias! Tu asistencia quedó confirmada para ' + n + (n === 1 ? ' persona.' : ' personas.'),
-      invitado: armarInvitado_(datos),
-      puedeModificar: estaAbierto_(),
-      fechaLimite: FECHA_LIMITE_TEXTO
-    };
-  } catch (err) {
-    console.error('guardarConfirmacion: ' + err);
-    return error_('No pudimos guardar tu respuesta. Inténtalo nuevamente.');
-  } finally {
-    lock.releaseLock();
-  }
+    r.datos[3]=cantidad; r.datos[4]=estado; r.datos[5]=fecha;
+    return respuesta_(r.datos,cantidad === 0 ? 'Gracias por avisarnos.' : '¡Tu asistencia quedó confirmada!');
+  } catch(err) { console.error('Error de confirmación'); return error_('No se pudo guardar la respuesta.'); }
+  finally { if(lock.hasLock()) lock.releaseLock(); }
 }
-
-/**
- * Devuelve la canción guardada en Drive (en base64) para reproducirla en bucle.
- * El archivo puede ser privado: lo lee el propietario del script.
- */
-function obtenerMusica() {
-  if (!ID_MUSICA_DRIVE) return error_('Sin música configurada.');
-  try {
-    var blob = DriveApp.getFileById(ID_MUSICA_DRIVE).getBlob();
-    return { ok: true, mime: blob.getContentType() || 'audio/mpeg', data: Utilities.base64Encode(blob.getBytes()) };
-  } catch (err) {
-    console.error('obtenerMusica: ' + err);
-    return error_('No se pudo cargar la música.');
-  }
+function limpiarTexto_(v,max) {
+  if(typeof v !== 'string' || v.length > max) return '';
+  return v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'').trim();
 }
-
-
-/* ---------- DEDICATORIAS ---------- */
-
-var NOMBRE_HOJA_DEDICATORIAS = 'Dedicatorias';
-var MAX_NOMBRE_DEDICATORIA = 100;
-var MAX_TEXTO_DEDICATORIA = 2000;
-
-/**
- * Guarda una dedicatoria asociada a un código válido de invitación.
- * La hoja se crea si todavía no existe.
- * Columnas: Fecha | Código | Nombre | Dedicatoria
- */
-function guardarDedicatoria(codigo, nombre, mensaje) {
-  var cod = normalizarCodigo_(codigo);
-  if (!cod) return error_('Código de invitación no válido.');
-
-  var quien = limpiarTexto_(nombre, MAX_NOMBRE_DEDICATORIA);
-  var texto = limpiarTexto_(mensaje, MAX_TEXTO_DEDICATORIA);
-  if (!quien || !texto) return error_('Escribe tu nombre y tu dedicatoria.');
-  if (String(nombre || '').length > MAX_NOMBRE_DEDICATORIA ||
-      String(mensaje || '').length > MAX_TEXTO_DEDICATORIA) {
-    return error_('El nombre o la dedicatoria superan la longitud permitida.');
-  }
-
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(15000)) {
-    return error_('No se pudo procesar el mensaje en este momento. Inténtalo nuevamente.');
-  }
-
+function textoSeguro_(v) { return /^[\s\uFEFF]*[=+\-@]/.test(v) ? "'"+v : v; }
+function guardarDedicatoria(codigo,nombre,mensaje) {
+  const token=normalizarCodigo_(codigo);
+  nombre=limpiarTexto_(nombre,100); mensaje=limpiarTexto_(mensaje,2000);
+  if(!token || !nombre || !mensaje) return error_('Revisa el enlace, nombre y dedicatoria.');
+  const lock=LockService.getScriptLock();
   try {
-    // Solo acepta códigos que existan en la hoja de invitados.
-    var hojaInvitados = obtenerHoja_();
-    var fila = buscarFila_(hojaInvitados, cod);
-    if (fila.error) return error_('No se pudo validar la invitación.');
-
-    var ss = hojaInvitados.getParent();
-    var hoja = ss.getSheetByName(NOMBRE_HOJA_DEDICATORIAS);
-    if (!hoja) {
-      hoja = ss.insertSheet(NOMBRE_HOJA_DEDICATORIAS);
-      hoja.getRange(1, 1, 1, 4).setValues([[
-        'Fecha', 'Código', 'Nombre', 'Dedicatoria'
-      ]]);
-      hoja.setFrozenRows(1);
-    }
-
-    // Evita que texto aportado por visitantes se interprete como fórmula.
-    var nombreSeguro = protegerTextoHoja_(quien);
-    var mensajeSeguro = protegerTextoHoja_(texto);
-    hoja.appendRow([new Date(), cod, nombreSeguro, mensajeSeguro]);
-    var ultima = hoja.getLastRow();
-    hoja.getRange(ultima, 1).setNumberFormat('dd/MM/yyyy HH:mm:ss');
+    if(!lock.tryLock(10000)) return error_('Inténtalo nuevamente.');
+    if(!buscarFila_(hoja_('Invitados'),token)) return error_('Invitación no válida.');
+    if(dedicatoriaRegistrada_(token)) return {ok:false,correcto:false,registrada:true,mensaje:'Tu dedicatoria ya está registrada.'};
+    if(!controles_().dedicatorias.abierto) return {ok:false,correcto:false,cerrada:true,mensaje:'La recepción de dedicatorias está cerrada.'};
+    const h=hoja_('Dedicatorias');
+    h.appendRow([Utilities.getUuid(),token,textoSeguro_(nombre),textoSeguro_(mensaje),new Date()]);
     SpreadsheetApp.flush();
-
-    return { ok: true, mensaje: 'Dedicatoria guardada correctamente.' };
-  } catch (err) {
-    console.error('guardarDedicatoria: ' + err);
-    return error_('No pudimos guardar tu dedicatoria. Inténtalo nuevamente.');
-  } finally {
-    lock.releaseLock();
-  }
+    return {ok:true,correcto:true,registrada:true,mensaje:'¡Gracias por tus palabras! Tu dedicatoria quedó guardada.'};
+  } catch(err) { console.error('Error de dedicatoria'); return error_('No se pudo guardar la dedicatoria.'); }
+  finally { if(lock.hasLock()) lock.releaseLock(); }
 }
-
-function limpiarTexto_(valor, maximo) {
-  if (typeof valor !== 'string') return '';
-  return valor.replace(/[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]/g, '')
-    .trim().slice(0, maximo);
-}
-
-function protegerTextoHoja_(valor) {
-  return /^[=+@\\-]/.test(valor) ? "'" + valor : valor;
-}
-
-/* ---------- PRUEBAS (ejecutar desde el editor) ---------- */
-
-/** Ejecuta esto una vez después de pegar ID_MUSICA_DRIVE para autorizar el acceso a Drive. */
-function probarMusica() {
-  var r = obtenerMusica();
-  Logger.log(r.ok ? 'Música lista: ' + Math.round(r.data.length * 0.75 / 1024) + ' KB (' + r.mime + ')' : r.mensaje);
-}
-
-
-function probarConexion() {
-  var hoja = obtenerHoja_();
-  var filas = Math.max(hoja.getLastRow() - 1, 0);
-  Logger.log('Conexión correcta con "' + hoja.getParent().getName() + '" → hoja "' + NOMBRE_HOJA + '" con ' + filas + ' invitados.');
-  Logger.log('Confirmaciones abiertas: ' + estaAbierto_());
-}
-
-function probarInvitado() {
-  var hoja = obtenerHoja_();
-  var primerCodigo = String(hoja.getRange(2, COL.CODIGO).getValue() || 'RAF-001');
-  Logger.log(JSON.stringify(obtenerInvitado(primerCodigo), null, 2));
-}
-
-/* ---------- ADMINISTRACIÓN ---------- */
-
-/**
- * Reemplaza los códigos de prueba (RAF-001, RAF-002…) por códigos privados
- * aleatorios y difíciles de adivinar, por ejemplo "RAF-K7Q2-M9XW-4HTP".
- * Solo cambia las filas cuyo código esté vacío o tenga formato secuencial.
- * La URL publicada se escribe en la columna G si ya existe la implementación.
- */
-function generarCodigosPrivados() {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(30000);
+function obtenerQR(codigo) {
   try {
-    var hoja = obtenerHoja_();
-    var ultima = hoja.getLastRow();
-    if (ultima < 2) { Logger.log('No hay invitados.'); return; }
-
-    var rango = hoja.getRange(2, COL.CODIGO, ultima - 1, 1);
-    var codigos = rango.getValues();
-    var usados = {};
-    codigos.forEach(function (r) { usados[String(r[0]).trim().toUpperCase()] = true; });
-
-    var cambiados = 0;
-    for (var i = 0; i < codigos.length; i++) {
-      var actual = String(codigos[i][0]).trim();
-      var familia = hoja.getRange(i + 2, COL.FAMILIA).getValue();
-      if (!familia) continue;
-      if (actual && !/^RAF-\d{1,4}$/i.test(actual)) continue; // ya es privado
-      var nuevo;
-      do { nuevo = codigoAleatorio_(); } while (usados[nuevo]);
-      usados[nuevo] = true;
-      codigos[i][0] = nuevo;
-      cambiados++;
-    }
-    rango.setValues(codigos);
-    Logger.log('Códigos privados generados: ' + cambiados);
-  } finally {
-    lock.releaseLock();
-  }
-  actualizarEnlaces();
+    if(!buscarFila_(hoja_('Invitados'),normalizarCodigo_(codigo))) return error_('Invitación no válida.');
+    const h=hoja_('Configuración'), c=Object.create(null);
+    if(h.getLastRow()>1) h.getRange(2,1,h.getLastRow()-1,2).getDisplayValues().forEach(r=>{const k=r[0].trim().toUpperCase(); if(k){if(Object.prototype.hasOwnProperty.call(c,k)) throw new Error('Duplicado'); c[k]=r[1].trim();}});
+    const url=c.QR_LLUVIA_SOBRES || '';
+    const habilitado=(c.QR_HABILITADO || '').toUpperCase()==='SI' && (c.QR_ESTADO || '').toUpperCase()==='DEFINITIVO' && /^https:\/\/[a-z0-9.-]+(?::443)?(?:[/?#][^\s<>"'\\]*)?$/i.test(url);
+    return {ok:true,habilitado,url:habilitado?url:'',estado:habilitado?'DEFINITIVO':'NO DISPONIBLE'};
+  } catch(err) { return error_('QR no disponible.'); }
 }
-
-/** Escribe en la columna G el enlace personalizado de cada familia. */
-function actualizarEnlaces() {
-  var url = String(URL_GITHUB_PAGES || '').trim();
-  if (!url) {
-    Logger.log('Falta configurar URL_GITHUB_PAGES. No se modificó ningún enlace.');
-    return;
-  }
-  url = url.replace(/\/dev$/, '/exec');
-  var hoja = obtenerHoja_();
-  var ultima = hoja.getLastRow();
-  if (ultima < 2) return;
-  var codigos = hoja.getRange(2, COL.CODIGO, ultima - 1, 1).getValues();
-  var enlaces = codigos.map(function (r) {
-    var c = String(r[0]).trim();
-    return [c ? url + '?codigo=' + encodeURIComponent(c) : ''];
-  });
-  hoja.getRange(2, COL.ENLACE, enlaces.length, 1).setValues(enlaces);
-  Logger.log('Enlaces actualizados con ' + url);
+// Administración: ejecutar únicamente desde el editor.
+function probarConexion_() {
+  Object.keys(CABECERAS).forEach(n=>{const h=hoja_(n); Logger.log('OK: '+n+' ('+Math.max(0,h.getLastRow()-1)+' registros)');});
+  Logger.log('Confirmaciones abiertas: '+abierto_());
 }
-
-/** Menú en la hoja para administrar sin abrir el editor (si el script está vinculado). */
-function onOpen() {
+function generarCodigosNuevos_() {
+  const lock=LockService.getScriptLock(); lock.waitLock(10000);
   try {
-    SpreadsheetApp.getUi().createMenu('XV Rafaela')
-      .addItem('Generar códigos privados', 'generarCodigosPrivados')
-      .addItem('Actualizar enlaces personalizados', 'actualizarEnlaces')
-      .addItem('Probar conexión', 'probarConexion')
-      .addToUi();
-  } catch (e) { /* proyecto independiente: no hay UI */ }
+    const h=hoja_('Invitados'), n=h.getLastRow()-1;
+    if(n<1)return;
+    const filas=h.getRange(2,1,n,2).getValues();
+    const usados=new Set(filas.map(r=>String(r[0]).trim().toUpperCase()));
+    let total=0;
+    filas.forEach((r,i)=>{if(!String(r[0]).trim() && String(r[1]).trim()) {let c; do {c='RAF-'+(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,'').toUpperCase().slice(0,48);}while(usados.has(c)); usados.add(c); h.getRange(i+2,1).setValue(c); total++;}});
+    SpreadsheetApp.flush(); Logger.log('Códigos nuevos: '+total);
+  } finally {lock.releaseLock();}
 }
 
-/* ---------- UTILIDADES PRIVADAS ---------- */
-
-function obtenerHoja_() {
-  var ss = ID_HOJA_CALCULO
-    ? SpreadsheetApp.openById(ID_HOJA_CALCULO)
-    : SpreadsheetApp.getActiveSpreadsheet();
-  if (!ss) throw new Error('No se encontró la hoja de cálculo. Revisa ID_HOJA_CALCULO.');
-  var hoja = ss.getSheetByName(NOMBRE_HOJA);
-  if (!hoja) throw new Error('No existe la hoja "' + NOMBRE_HOJA + '".');
-  return hoja;
+// Administración privada: añadir al final de Código.gs.
+const XV_URL = 'https://script.google.com/macros/s/AKfycbzv2ebKkAO0n5GPmIjPtqcVSIgzMZUC-Y8LJiirn1UUgT4qrfOvh_EKmQnj86f2CMBHvg/exec';
+function onOpen(e) {
+  if (!SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.getActiveSpreadsheet().getId() !== CONFIG.ID) return;
+  SpreadsheetApp.getUi().createMenu('✨ XV Rafaela')
+    .addItem('Generar invitaciones y enlaces pendientes','xvGenerar_')
+    .addSeparator().addItem('Enviar invitación seleccionada por WhatsApp','xvWhatsApp_')
+    .addItem('Marcar invitación como enviada','xvMarcar_')
+    .addSeparator().addItem('Resumen de invitados','xvResumen_')
+    .addItem('Validar registros','xvValidar_').addToUi();
 }
-
-function normalizarCodigo_(codigo) {
-  var c = String(codigo == null ? '' : codigo).trim().toUpperCase();
-  // Letras, números y guiones; entre 3 y 40 caracteres.
-  return /^[A-Z0-9-]{3,40}$/.test(c) ? c : '';
+function xvHoja_() {
+  const s=SpreadsheetApp.getActiveSpreadsheet();
+  if(!s || s.getId()!==CONFIG.ID) throw new Error('Abre la hoja de invitados original.');
+  return hoja_('Invitados');
 }
-
-function buscarFila_(hoja, cod) {
-  var ultima = hoja.getLastRow();
-  if (ultima < 2) return { error: 'No encontramos tu invitación.' };
-  var codigos = hoja.getRange(2, COL.CODIGO, ultima - 1, 1).getValues();
-  var encontradas = [];
-  for (var i = 0; i < codigos.length; i++) {
-    if (String(codigos[i][0]).trim().toUpperCase() === cod) encontradas.push(i + 2);
-  }
-  if (encontradas.length === 0) return { error: 'No encontramos tu invitación. Revisa que el enlace esté completo.' };
-  if (encontradas.length > 1) {
-    console.error('Código duplicado en la hoja: ' + cod);
-    return { error: 'Hay un problema con este código. Comunícate con la familia.' };
-  }
-  return { numero: encontradas[0] };
+function xvFilas_(h) {return h.getLastRow()>1?h.getRange(2,1,h.getLastRow()-1,14).getValues():[];}
+function xvTelefono_(v) {
+  let t=String(v||'').replace(/[\s()+-]/g,'');
+  if(/^09\d{8}$/.test(t)) t='593'+t.slice(1);
+  else if(/^9\d{8}$/.test(t)) t='593'+t;
+  return /^5939\d{8}$/.test(t)?t:'';
 }
-
-function armarInvitado_(d) {
-  var confirmadosCelda = d[COL.CONFIRMADOS - 1];
-  var fecha = d[COL.FECHA - 1];
-  var respondido = fecha instanceof Date || (confirmadosCelda !== '' && confirmadosCelda !== null);
-  return {
-    familia: String(d[COL.FAMILIA - 1] || 'Invitado especial'),
-    asignados: aEntero_(d[COL.ASIGNADOS - 1]),
-    confirmados: respondido ? aEntero_(confirmadosCelda) : 0,
-    estado: String(d[COL.ESTADO - 1] || (respondido ? 'Confirmado' : 'Pendiente')),
-    fechaConfirmacion: fecha instanceof Date
-      ? Utilities.formatDate(fecha, ZONA_HORARIA, "dd/MM/yyyy 'a las' HH:mm")
-      : '',
-    ultimaActualizacion: fecha instanceof Date ? fecha.getTime() : 0,
-    respondido: respondido
-  };
+function xvEnlace_(c) {return XV_URL+'?codigo='+encodeURIComponent(c);}
+function xvGenerar_() {
+  const ui=SpreadsheetApp.getUi(), lock=LockService.getScriptLock(); let total=0, errores=[];
+  try {
+    lock.waitLock(10000); const h=xvHoja_(), filas=xvFilas_(h), usados=new Set(), duplicados=new Set();
+    filas.forEach(d=>{const c=normalizarCodigo_(d[0]);if(c){if(usados.has(c))duplicados.add(c);usados.add(c);}});
+    filas.forEach((d,i)=>{
+      const f=i+2; if(!d[1]&&!d[0]&&!d[2])return;
+      try {
+        invitado_(d); let c=normalizarCodigo_(d[0]);
+        if(d[0]&&!c)throw new Error('Código inválido');
+        if(duplicados.has(c))throw new Error('Código duplicado');
+        if(!c){if(d[5]||d[12]||Number(d[3])>0||(d[4]&&!/^pendiente$/i.test(String(d[4])) )||d[10]||(d[11]&&!/^pendiente$/i.test(String(d[11]))))throw new Error('Registro previo sin código; revisar manualmente');
+          do{c='RAF-'+(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,'').toUpperCase().slice(0,48);}while(usados.has(c));
+          usados.add(c);h.getRange(f,1).setValue(c);total++;
+        }
+        if(d[3]==='')h.getRange(f,4).setValue(0);
+        if(!d[4])h.getRange(f,5).setValue('Pendiente');
+        if(!d[10])h.getRange(f,11).setValue(xvEnlace_(c));
+        else if(String(d[10]).trim()!==xvEnlace_(c))errores.push('Fila '+f+': enlace existente distinto; no se modificó');
+        if(!d[11])h.getRange(f,12).setValue('Pendiente');
+      }catch(e){errores.push('Fila '+f+': '+e.message);}
+    });SpreadsheetApp.flush();
+  }catch(e){errores.push(e.message);}finally{if(lock.hasLock())lock.releaseLock();}
+  ui.alert('Códigos nuevos: '+total+'\nEnlaces faltantes completados para registros válidos.\n'+(errores.length?errores.join('\n'):'Sin novedades.'));
 }
-
-function aEntero_(v) {
-  var n = parseInt(v, 10);
-  return isNaN(n) || n < 0 ? 0 : n;
-}
-
-function estaAbierto_() {
-  return new Date().getTime() < FECHA_CIERRE.getTime();
-}
-
-function codigoAleatorio_() {
-  // Sin caracteres confusos (0/O, 1/I/L). 12 caracteres ≈ 59 bits de azar.
-  var alfabeto = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  var bytes = Utilities.computeDigest(
-    Utilities.DigestAlgorithm.SHA_256,
-    Utilities.getUuid() + ':' + Date.now() + ':' + Math.random()
-  );
-  var s = '';
-  for (var i = 0; i < 12; i++) s += alfabeto.charAt((bytes[i] + 256) % alfabeto.length);
-  return 'RAF-' + s.substr(0, 4) + '-' + s.substr(4, 4) + '-' + s.substr(8, 4);
-}
-
-function error_(mensaje) {
-  return { ok: false, mensaje: mensaje };
-}
+function xvSeleccion_(){const h=xvHoja_(),r=SpreadsheetApp.getActiveRange();if(!r||r.getSheet().getName()!=='Invitados'||r.getNumRows()!==1||r.getRow()<2)throw new Error('Selecciona una sola fila de Invitados.');const f=r.getRow(),d=h.getRange(f,1,1,14).getValues()[0],c=normalizarCodigo_(d[0]);if(!c||!buscarFila_(h,c))throw new Error('Genera primero la invitación.');invitado_(d);return {h,f,d,c};}
+function xvEscape_(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function xvWhatsApp_(){const ui=SpreadsheetApp.getUi();try{
+  const {d,c}=xvSeleccion_(),t=xvTelefono_(d[6]);if(!t)throw new Error('Ingresa un celular ecuatoriano válido en TELEFONO.');
+  if(String(d[10]).trim()!==xvEnlace_(c))throw new Error('Revisa el enlace personalizado antes de enviar.');
+  if(/^enviad[oa]$/i.test(String(d[11]).trim())&&ui.alert('Esta invitación ya fue marcada como enviada. ¿Preparar un reenvío?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const n=Number(d[2]), mensaje='✨ '+String(d[1]).trim()+':\n\nLas puertas de la magia están a punto de abrirse. Queremos compartir contigo un momento inolvidable.\n\n🪄 *XV años de Rafaela Noemy*\n📅 Sábado, 30 de enero de 2027\n🕑 2:00 p. m.\n📍 Villa Ana Lucía\n🎟️ '+(n===1?'Hemos reservado un lugar para ti.':'Hemos reservado '+n+' lugares para ustedes.')+'\n\nDescubre tu invitación mágica y confirma tu asistencia:\n'+xvEnlace_(c)+'\n\n¡Te esperamos!\nCon cariño, nuestra familia. ❤️';
+  const url='https://wa.me/'+t+'?text='+encodeURIComponent(mensaje);
+  const html='<div style="font:15px Arial;padding:15px"><h3>'+xvEscape_(d[1])+'</h3><p>Teléfono: +'+t+'</p><pre style="white-space:pre-wrap;font:14px Arial">'+xvEscape_(mensaje)+'</pre><a style="display:inline-block;background:#128c7e;color:white;padding:12px;border-radius:6px;text-decoration:none" target="_blank" rel="noopener noreferrer" href="'+xvEscape_(url)+'">Abrir WhatsApp</a><p>Después de enviar, vuelve a la hoja y marca la invitación como enviada.</p></div>';
+  ui.showModalDialog(HtmlService.createHtmlOutput(html).setWidth(480).setHeight(540),'Enviar invitación');
+}catch(e){ui.alert(e.message);}}
+function xvMarcar_(){const ui=SpreadsheetApp.getUi();try{const a=xvSeleccion_();if(!xvTelefono_(a.d[6])||String(a.d[10]).trim()!==xvEnlace_(a.c))throw new Error('Revisa teléfono y enlace.');if(/^enviad[oa]$/i.test(String(a.d[11]).trim())){ui.alert('Ya consta como enviada. Se conserva la fecha original.');return;}if(ui.alert('¿Confirmas que enviaste la invitación a '+a.d[1]+'?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;const lock=LockService.getScriptLock();lock.waitLock(10000);try{const h=xvHoja_(),r=buscarFila_(h,a.c);if(!r)throw new Error('Invitación no encontrada');const d=h.getRange(r.fila,1,1,14).getValues()[0];if(String(d[6])!==String(a.d[6])||String(d[10])!==String(a.d[10]))throw new Error('El registro cambió; revisa antes de marcar.');if(!/^enviad[oa]$/i.test(String(d[11]).trim()))h.getRange(r.fila,12,1,2).setValues([['Enviado',new Date()]]);SpreadsheetApp.flush();}finally{lock.releaseLock();}ui.alert('Registro actualizado.');}catch(e){ui.alert(e.message);}}
+function xvResumen_(){const ui=SpreadsheetApp.getUi();try{let n=0,p=0,c=0,e=0,pend=0,no=0,invalidos=0;const vistos=new Set();xvFilas_(xvHoja_()).forEach(d=>{if(!d[1]&&!d[0]&&!d[2])return;try{const v=invitado_(d),t=normalizarCodigo_(d[0]);if(!t||vistos.has(t))throw new Error();vistos.add(t);n++;p+=v.asignados;c+=v.confirmados;if(/^enviad[oa]$/i.test(String(d[11]).trim()))e++;if(!v.respondido)pend++;if(/^no asistirá$/i.test(v.estado))no++;}catch(err){invalidos++;}});ui.alert('Invitaciones válidas: '+n+'\nPases asignados: '+p+'\nPersonas confirmadas: '+c+'\nInvitaciones pendientes de respuesta: '+pend+'\nNo asistirán (invitaciones): '+no+'\nMarcadas como enviadas: '+e+'\nRegistros omitidos por inconsistencias: '+invalidos);}catch(e){ui.alert(e.message);}}
+function xvValidar_(){const ui=SpreadsheetApp.getUi();try{const errores=[],vistos=new Set();xvFilas_(xvHoja_()).forEach((d,i)=>{if(!d[1]&&!d[0]&&!d[2])return;const f='Fila '+(i+2)+': ',c=normalizarCodigo_(d[0]);try{invitado_(d);}catch(e){errores.push(f+e.message);}if(!c)errores.push(f+'falta código válido');else{if(vistos.has(c))errores.push(f+'código duplicado');vistos.add(c);if(String(d[10]).trim()!==xvEnlace_(c))errores.push(f+'enlace faltante o distinto');}if(!xvTelefono_(d[6]))errores.push(f+'teléfono faltante o inválido');});ui.alert(errores.length?errores.join('\n'):'Todos los registros revisados son válidos.');}catch(e){ui.alert(e.message);}}
